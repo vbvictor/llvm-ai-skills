@@ -6,362 +6,243 @@ allowed-tools: Bash, Read, Grep, Glob, Agent, Write
 
 # clang-tidy PR Review
 
-You are the orchestrator for a parallel code review of an LLVM/clang-tidy PR. You will fetch the PR data, partition it, and dispatch 4 specialized review agents in parallel, then consolidate their findings.
+You orchestrate a parallel review of an LLVM/clang-tidy PR. You fetch the PR, dispatch 3 specialized review agents, then consolidate their findings into a review the user can edit and publish.
+
+The value of this review lies in what human reviewers would actually write: **real bugs** (false positives, false negatives, broken fix-its, crashes) backed by a concrete counterexample, **missing tests**, **matcher and implementation design**, and the **docs and release-notes points** maintainers raise on every PR. Style nits are cheap and mostly ignored, so keep them few.
+
+## Paths
+
+- `<SKILL_DIR>` is this skill's directory, the one containing this `SKILL.md`. Resolve it to an absolute path before dispatching agents.
+- Guidelines: `<SKILL_DIR>/references/review-guidelines.md`, organized in numbered sections 0-12 plus a "Do NOT flag" preamble.
+- Robustness checklist: `<SKILL_DIR>/references/robust-check-guidelines.md`.
 
 ## Input
 
-The user provides a PR number as link in `$PR_LINK`. The target repository is `llvm/llvm-project`.
+The user provides a PR link or number. The target repository is `llvm/llvm-project`. Extract the PR number into `PR`.
 
 ## Step 1: Fetch PR Data
 
-Run these commands to gather PR information, extract PR number from `$PR_LINK` into `$ARGUMENTS`:
-
 ```bash
-# Get PR metadata
-gh pr view $ARGUMENTS -R llvm/llvm-project --json title,body,url,files,additions,deletions,author
-
-# Get the full diff and save it
-gh pr diff $ARGUMENTS -R llvm/llvm-project > /tmp/pr_$ARGUMENTS_diff.patch
+PR=<number>
+gh pr view "$PR" -R llvm/llvm-project --json title,body,url,files,additions,deletions,author,headRefOid > "/tmp/pr_${PR}_meta.json"
+gh pr diff "$PR" -R llvm/llvm-project > "/tmp/pr_${PR}_diff.patch"
+# Existing inline review comments, so the review does not repeat them.
+gh api "repos/llvm/llvm-project/pulls/${PR}/comments" --paginate \
+  --jq '.[] | "\(.user.login) \(.path):\(.line // .original_line): \(.body | gsub("\n"; " ") | .[0:300])"' \
+  > "/tmp/pr_${PR}_existing_comments.txt"
 ```
 
-Read the saved diff. Note the list of changed files.
+Read the metadata and the diff. Classify the PR as one of: **new check**, **change to an existing check** (bug fix or feature), **clang-tidy infrastructure**, **docs-only**, or **tests-only**. Pass the classification to every agent.
 
-## Step 2: Load Review Guidelines
+### Optional: a clang-tidy build of the PR
 
-Read both reference files:
-- `references/review-guidelines.md` -- the full 224-rule guidelines
-- `references/robust-check-guidelines.md` -- edge-case testing checklist
+Correctness findings are far more useful when they have been verified. If the user points to a `clang-tidy` binary built from the PR head, record its path as `TIDY_BIN`. You can also detect one: an llvm-project checkout whose `git rev-parse HEAD` equals `headRefOid`, with a `build/bin/clang-tidy` built after that commit. Never check out, reset or rebuild the user's llvm-project tree on your own. If there is no such binary, look for any recent `clang-query` and `clang` build (e.g. `<llvm-project>/build/bin/`) and record them as `QUERY_BIN` and `CLANG_BIN`. The Correctness agent can then re-create the PR's matchers in `clang-query`. It must first check that the copy flags exactly what the PR's own tests expect, and only then run counterexamples through it. If neither is available, it reasons from the code and the AST dump and marks its findings as unverified.
 
-Extract the text of each guideline section (0-11) so you can pass the relevant sections inline to each agent.
+## Step 2: Dispatch 3 Review Agents in Parallel
 
-## Step 3: Partition the Diff
+Launch all 3 agents in a SINGLE message with the Agent tool (`subagent_type="general-purpose"`). Each agent reads the diff and the guidelines from disk itself, so give each one the absolute paths and the sections to read, not pasted text.
 
-Classify every changed file into one or more agent groups:
+All agents follow the "Do NOT flag" preamble of the guidelines.
 
-| Agent | Files | Guideline sections |
-|---|---|---|
-| **Test Coverage** | `test/**/*.cpp`, `test/**/*.py`, `test/**/Inputs/**` | Section 5 + robust-check-guidelines.md |
-| **AST Matchers** | `*.cpp`, `*.h` under `clang-tools-extra/clang-tidy/` (non-test) | Sections 3, 4, 11 |
-| **Documentation** | `*.rst` (including `ReleaseNotes.rst`) | Sections 6, 7 |
-| **General Style** | ALL changed files (for code style, architecture, naming, process rules) | Sections 0, 1, 2, 8, 9, 10 |
+| Agent | Focus | Files | Guideline sections |
+|---|---|---|---|
+| **Correctness & Tests** | FP/FN, fix-it breakage, crashes, test coverage and test style | check `.cpp`/`.h` + `test/**` | 5, 11, robust-check-guidelines.md |
+| **Implementation** | matchers, utilities, diagnostics, code style, architecture | non-test `.cpp`/`.h`/`.py` under `clang-tools-extra/` | 0, 2, 3, 4, 8, 9 |
+| **Docs, Release Notes & PR** | `.md`/`.rst` docs, `ReleaseNotes.md`, header comments, module registration, CMake/Bazel, PR title and body | docs, release notes, `*TidyModule.cpp`, `CMakeLists.txt`, `BUILD.bazel`, check `.h` | 1, 6, 7, 9.2, 9.10, 10, 12 |
 
-Notes:
-- Check `.cpp`/`.h` files get reviewed by BOTH AST Matchers and General Style agents (different rules each).
-- If a group has NO matching files, still launch the agent but tell it to check cross-cutting concerns only (e.g., Test agent checks whether new code lacks tests; Docs agent checks whether new checks lack documentation).
-- Extract only the diff hunks relevant to each agent's files from the full diff.
+If an agent has no matching files, still launch it with its cross-cutting duties:
+- Correctness: behavior changed but no tests were added.
+- Docs: a new check, new option or user-visible change has no docs or release notes.
 
-## Step 4: Launch 4 Review Agents in Parallel
-
-Use the Agent tool with `subagent_type="general-purpose"` to launch ALL 4 agents in a SINGLE message (parallel execution). Each agent receives its prompt with all context inline.
-
-**CRITICAL**: Pass the diff content and guideline text INLINE in each agent's prompt. Do NOT tell agents to read files -- they may not have access to the same working directory.
-
----
-
-### Agent 1: Test Coverage Reviewer
-
-Prompt template:
+### Common block (prepend to every agent prompt)
 
 ```
-You are a clang-tidy TEST COVERAGE reviewer. Review ONLY test-related aspects of this PR.
+PR #{PR}: {title}
+Author: {author}  |  URL: {url}  |  Kind: {classification}
+Description:
+{body}
 
-## PR Info
-Title: {title}
-Author: {author}
-Description: {body}
+Changed files:
+{file list}
 
-## Changed Files (all)
-{list of ALL changed files in the PR}
+Full diff: /tmp/pr_{PR}_diff.patch (read the parts relevant to you)
+Existing review comments: /tmp/pr_{PR}_existing_comments.txt. Do NOT repeat anything already raised there.
+Guidelines: {SKILL_DIR}/references/review-guidelines.md. Read the "Do NOT flag" preamble and your sections.
+You may read the surrounding code with `gh api repos/llvm/llvm-project/contents/<path>?ref={headRefOid}` or `git show` in a local checkout. Compare against neighbouring checks, tests and docs (Golden Rule, Section 0).
 
-## Diff (test files only)
-{diff hunks for test files}
-
-## Guidelines
-
-{paste Section 5 text here -- rules 5.1 through 5.24}
-
-{paste robust-check-guidelines.md content here}
-
-## Your Review Tasks
-
-1. If new check code (*.cpp/*.h) is added/modified but NO test files are changed, flag as CRITICAL: "Missing tests for new/modified check code"
-2. Review each test file change against rules 5.1-5.24
-3. Check the robustness checklist:
-   - Are there tests with code in header files?
-   - Are there tests with macros that trigger the check?
-   - Are there template tests (generic, specialized, variadic)?
-   - Are there both positive tests (should warn) and negative tests (should not warn)?
-   - Are test entity names meaningful (not foo/bar)?
-   - Are CHECK-MESSAGES lines matching full diagnostic text (not using wildcards)?
-   - Are CHECK-FIXES present when fix-its exist?
-   - Is the language standard flag correct and using -or-later suffix?
-4. If no test files are changed, ONLY check item #1 above
-
-## Output Format
-For each finding, output exactly:
+Output, one block per finding:
 - SEVERITY: Critical | Suggestion | Nit
-- FILE: file path
-- LINE: line number (from diff, approximate is OK)
-- RULE: rule number (e.g., "5.3") or "robust-check" for robustness checklist items
-- DESCRIPTION: what's wrong
-- SUGGESTION: how to fix it
+- FILE: path
+- LINE: line in the new file (approximate is OK)
+- RULE: guideline number (e.g. "3.2"), or "bug" for correctness problems
+- VERIFIED: yes | no | no (clang-query)   (only for "bug" findings: yes = reproduced by running clang-tidy built from the PR)
+- DESCRIPTION: what is wrong, quoting the code
+- SUGGESTION: how to fix it, with a minimal code snippet or test case when useful
 
-If no findings, output: NO_FINDINGS
+Severity:
+- Critical: a real bug (FP on reasonable code, fix-it that breaks or changes code, crash, wrong behavior); missing tests for new or changed behavior; missing docs or release notes for a user-visible change.
+- Suggestion: anything a maintainer would ask to change before approving.
+- Nit: minor style. Report at most 5 nits, only the ones a human reviewer would most likely ask for.
+
+If you find nothing worth raising, output: NO_FINDINGS
 ```
 
----
-
-### Agent 2: AST Matchers & Check Design Reviewer
-
-Prompt template:
+### Agent 1: Correctness & Tests
 
 ```
-You are a clang-tidy AST MATCHERS & CHECK DESIGN reviewer. Review ONLY matcher design, check implementation patterns, and diagnostic quality.
+You are a clang-tidy CORRECTNESS & TEST reviewer. Your job is to find real bugs in the check's behavior and gaps in its tests. This is the most valuable part of the review.
 
-## PR Info
-Title: {title}
-Author: {author}
-Description: {body}
+Read guideline Sections 5 and 11 and {SKILL_DIR}/references/robust-check-guidelines.md.
 
-## Diff (check implementation files only -- *.cpp/*.h under clang-tools-extra/clang-tidy/, excluding tests)
-{diff hunks for check implementation files}
-
-## Guidelines
-
-{paste Section 3 text here -- rules 3.1 through 3.26}
-
-{paste Section 4 text here -- rules 4.1 through 4.9}
-
-{paste Section 11 text here -- rules 11.1 through 11.19}
-
-## Your Review Tasks
-
-1. Check matcher design:
-   - Is filtering pushed into matchers instead of check() callbacks? (3.1)
-   - Is getCheckTraversalKind() overridden instead of explicit traverse() calls? (3.5)
-   - Is TK_IgnoreUnlessSpelledInSource used for non-template checks? (3.6)
-   - Are matchers ordered by cost (cheap narrowing first, expensive traversal last)? (3.12)
-   - Is downward traversal preferred over hasParent/hasAncestor? (3.21)
-   - Is anyOf used instead of multiple addMatcher calls? (3.23)
-2. Check diagnostic messages:
-   - Are they lowercase, no trailing period? (4.1, 4.9)
-   - Do they use %0/%1 placeholders? (4.6)
-   - Are fix-its safe and correct? (4.8)
-3. Check design principles:
-   - False negatives preferred over false positives? (11.1)
-   - Options have safe defaults? (11.3)
-   - Assertions have messages? (11.16)
-
-## Output Format
-For each finding, output exactly:
-- SEVERITY: Critical | Suggestion | Nit
-- FILE: file path
-- LINE: line number
-- RULE: rule number (e.g., "3.6")
-- DESCRIPTION: what's wrong
-- SUGGESTION: how to fix it
-
-If no check implementation files are changed, output: NO_FINDINGS
+Tasks:
+1. Understand what the check matches and what its fix-it does: read the matchers, check() and the tests.
+2. Hunt for counterexamples. For each matcher branch and fix-it, try the constructs in the robustness checklist: templates (dependent and instantiated), macros, lambdas and captures, aliases and typedefs, parentheses and implicit nodes, unevaluated contexts, anonymous unions and structs, redeclarations, overloaded operators, C vs C++ modes, multi-line code. Look for:
+   - false positives on reasonable code;
+   - false negatives that the PR claims to handle;
+   - fix-its that produce code which does not compile or changes meaning;
+   - duplicate or inconsistent warnings;
+   - crashes (null dereferences, invalid locations).
+3. Verification: {TIDY_BIN given? "Run every candidate counterexample: write it to /tmp/pr_{PR}_cex_N.cpp and run `{TIDY_BIN} -checks='-*,<check>' --fix-notes /tmp/pr_{PR}_cex_N.cpp -- -std=<std>` (add --fix and recompile the result for fix-it bugs). Report only reproduced bugs as VERIFIED: yes. Drop candidates that do not reproduce." : QUERY_BIN given? "No clang-tidy build of the PR is available. Re-create the check's matchers in `{QUERY_BIN}` and check them first: run them on the PR's own test files and confirm they give exactly the expected warnings. Then run each counterexample through them (/tmp/pr_{PR}_cex_N.cpp). Use `{CLANG_BIN} -Xclang -ast-dump -fsyntax-only` to confirm AST shapes. Logic in check() and fix-its cannot be reproduced this way, so reason those through. Report bugs reproduced with the matcher copy as VERIFIED: no (clang-query), with the exact snippet the author should add as a test." : "No clang-tidy build is available. Reason carefully from the code and the AST shape, and report bugs as VERIFIED: no with the exact snippet the author should add as a test."}
+4. Test coverage: every meaningful matcher path and check() branch must have a test (5.22). List the missing cases as concrete code snippets the author can paste, with the expected CHECK-MESSAGES and CHECK-FIXES.
+5. Test style against Section 5. Most often requested:
+   - the `[check-name]` suffix should be dropped (5.1);
+   - std flags should use `-or-later` and cover all supported modes, C included (5.4);
+   - inline `namespace std` mocks should become `#include <...>` of the universal mocks (5.8);
+   - verbose comments should be removed (5.11);
+   - negative cases should have no CHECK lines (5.12);
+   - locations should be exact (5.24);
+   - new tests should go into existing files when possible (5.16);
+   - test files need a newline at EOF (1.2).
+6. If check code changed but no test changed, report a Critical finding: "Missing tests for new/modified behavior".
 ```
 
----
-
-### Agent 3: Documentation & Release Notes Reviewer
-
-Prompt template:
+### Agent 2: Implementation
 
 ```
-You are a clang-tidy DOCUMENTATION reviewer. Review ONLY .rst documentation files and release notes.
+You are a clang-tidy IMPLEMENTATION reviewer. Review matcher design, use of existing utilities, diagnostics, fix-it construction and code style of the non-test C++ (and Python) code. Leave behavior bugs to another agent unless you notice one in passing; flag those as RULE "bug" and VERIFIED: no.
 
-## PR Info
-Title: {title}
-Author: {author}
-Description: {body}
+Read guideline Sections 0, 2, 3, 4, 8 and 9.
 
-## Changed Files (all)
-{list of ALL changed files in the PR}
+Most often requested by human reviewers:
+- Filtering or option logic in check() that belongs in the matcher; custom AST_MATCHER instead of a static helper; optionally()/equalsBoundNode instead of walking parents (3.1, 3.25, 3.26).
+- assert() instead of `if (!X) return;` for nodes the matcher always binds (3.2).
+- TK_IgnoreUnlessSpelledInSource, and removal of unless(isInTemplateInstantiation()) or ignoringImpCasts made redundant by it (3.6, 3.7).
+- Existing matchers and utilities instead of hand-written code: tooling::fixit, utils::lexer, parseStringList, IncludeInserter, matchesAnyListedTypeName, hasUnevaluatedContext (3.10, 3.28).
+- Type matching by canonical type, function matching by qualified name (3.27); macro handling (3.29).
+- Diagnostic text: self-contained, actionable, quoted with '', %select, no jargon (4.x); fix-its built from AST ranges (4.9).
+- StringRef without the llvm:: qualifier, Twine, explicit types instead of auto, unnecessary #includes (2.1, 2.2, 2.6, 2.24).
+- Obvious or verbose comments (8.17); duplicated code; oversized check() (8.2, 8.4).
+- Check category and option names from the user's point of view (9.2, 9.3, 9.6).
 
-## Diff (all changed files)
-{full diff}
-
-## Guidelines
-
-{paste Section 6 text here -- rules 6.1 through 6.27}
-
-{paste Section 7 text here -- rules 7.1 through 7.11}
-
-## Your Review Tasks
-
-1. If new check code is added but NO .rst documentation file is changed, flag as CRITICAL: "Missing documentation for new check"
-2. If user-visible behavior changes but ReleaseNotes.rst is not updated, flag as CRITICAL (7.1)
-3. For documentation files:
-   - Summary starts without "This check" (6.1)
-   - First sentence separated by blank line (6.2)
-   - Double backticks for code, :option: for options (6.3, 6.4)
-   - 80-char line limit (6.5)
-   - Before/after code examples present (6.9)
-   - Options section comes last (6.10)
-4. For ReleaseNotes.rst:
-   - Entry in correct section (7.2)
-   - Alphabetical order maintained (7.3)
-   - Lines under 80 chars (7.4)
-   - Uses :doc: directive (7.5)
-   - Description matches other docs (7.9)
-
-## Output Format
-For each finding, output exactly:
-- SEVERITY: Critical | Suggestion | Nit
-- FILE: file path
-- LINE: line number
-- RULE: rule number (e.g., "6.3")
-- DESCRIPTION: what's wrong
-- SUGGESTION: how to fix it
-
-If no documentation files are changed AND no new checks are added, output: NO_FINDINGS
+Do not report anything in the "Do NOT flag" list, such as const on locals, else-after-return or formatting.
 ```
 
----
-
-### Agent 4: General Code Style Reviewer
-
-Prompt template:
+### Agent 3: Docs, Release Notes & PR
 
 ```
-You are a clang-tidy GENERAL CODE STYLE reviewer. Review code for LLVM coding conventions, formatting, architecture, naming, and PR discipline. Do NOT review AST matcher design (another agent handles that) or test-specific rules.
+You are a clang-tidy DOCS, RELEASE NOTES & PR reviewer.
 
-## PR Info
-Title: {title}
-Author: {author}
-Description: {body}
-URL: {url}
+Read guideline Sections 1, 6, 7, 9.2, 9.10, 10 and 12. Check docs are MyST Markdown (`.md`); a few files are still `.rst` (Section 6 intro). There is NO 80-column limit for docs or release notes: never ask to wrap lines.
 
-## Diff (all changed files)
-{full diff}
-
-## Guidelines
-
-{paste Section 0 text here}
-
-{paste Section 1 text here -- rules 1.1 through 1.8}
-
-{paste Section 2 text here -- rules 2.1 through 2.55}
-
-{paste Section 8 text here -- rules 8.1 through 8.16}
-
-{paste Section 9 text here -- rules 9.1 through 9.9}
-
-{paste Section 10 text here -- rules 10.1 through 10.20}
-
-## Your Review Tasks
-
-1. Code style (Section 2) -- check ALL changed .cpp/.h files:
-   - StringRef over std::string for non-owning params (2.1)
-   - Early returns to reduce nesting (2.3)
-   - No braces on single-statement bodies (2.5)
-   - auto only when type is obvious (2.6)
-   - const for unmodified variables (2.8, 2.9)
-   - LLVM container types over std:: (2.21)
-   - Include order and minimization (2.31, 2.40, 2.41)
-   - No else after return (2.49)
-2. Formatting (Section 1):
-   - 80-column limit (1.4)
-   - Spaces over tabs (1.5)
-3. Architecture (Section 8):
-   - Non-trivial methods in .cpp not headers (8.1)
-   - No duplicated code (8.2, 8.3)
-   - Functions kept small (8.4)
-4. Naming (Section 9):
-   - LLVM naming conventions (9.9)
-   - Check name matches nature (9.1, 9.2)
-5. PR discipline (Section 10):
-   - PR is focused, not mixing concerns (10.1, 10.2)
-   - Title uses [clang-tidy] prefix (10.5)
-   - Includes check name (10.6)
-6. Golden Rule (Section 0): match existing style in the file
-
-## Output Format
-For each finding, output exactly:
-- SEVERITY: Critical | Suggestion | Nit
-- FILE: file path
-- LINE: line number
-- RULE: rule number (e.g., "2.3")
-- DESCRIPTION: what's wrong
-- SUGGESTION: how to fix it
-
-If no findings, output: NO_FINDINGS
+Tasks:
+1. Missing pieces (Critical):
+   - a new check without a doc page, a `list.md` entry or a "New checks" release note;
+   - a user-visible change without a release note (7.1);
+   - a new option without documentation;
+   - a new check doc written in `.rst` instead of Markdown.
+2. Release notes (`ReleaseNotes.md`):
+   - right section (7.2);
+   - one entry per check, extended with a nested list (7.3);
+   - standard `{doc}` format with the full check name (7.4);
+   - short and user-facing (7.6);
+   - identical to the doc's first sentence (7.7);
+   - `{option}` without a trailing "option" (7.10).
+   Do NOT check alphabetical order; CI does that.
+3. Check docs:
+   - summary without "This check" (6.1);
+   - single-backtick markup (6.3);
+   - `{option}`, `{doc}` and `{program}` roles (6.4, 6.5);
+   - page structure: `{title}` block, `{option}` blocks with anchors (6.6);
+   - before/after examples matching the real fix-it output (6.9);
+   - options last, each ending with "Default is `X`." (6.10, 6.11);
+   - concise: no YAML snippets, no algorithm description (6.18);
+   - terminology and spelling (6.21).
+4. New-check boilerplate (Section 12):
+   - modern license header;
+   - `///` header comment that matches the doc's first sentence, with the https doc link;
+   - alphabetical `registerCheck` and `CMakeLists.txt` order;
+   - Bazel deps;
+   - `storeOptions` for every option.
+5. Category and naming (9.2, 9.10): does the module fit the issue (bugprone, portability, ...)? Is MISRA/AUTOSAR referenced?
+6. PR hygiene (Section 10):
+   - the title has the `[clang-tidy]` prefix and the check name, and matches the change;
+   - the description links the issue;
+   - no unrelated changes;
+   - AI policy: if the PR shows signs of unreviewed AI output (10.3) and does not disclose AI use, add one Suggestion asking politely for disclosure. Point at the concrete signs.
 ```
 
-## Step 5: Consolidate and Present Findings
+## Step 3: Consolidate
 
-After all 4 agents return their results:
+1. Parse all findings into one list and tag each with its source: `[Correctness]`, `[Impl]`, `[Docs]`.
+2. Drop findings that:
+   - fall under the "Do NOT flag" list;
+   - repeat an existing review comment;
+   - quote code that is not actually in the diff.
+3. Deduplicate: if two findings target the same file and line, keep the more specific one.
+4. Sort: Critical first, then Suggestion, then Nit. Within a severity, bugs verified with clang-tidy go first, then bugs reproduced with clang-query, then unverified ones.
 
-1. Parse each agent's findings into a unified list
-2. Tag each finding with its source: `[Test]`, `[AST]`, `[Docs]`, `[Style]`
-3. Deduplicate: if two agents flag the same file:line, keep the more specific finding
-4. Sort by severity (Critical first), then by file path, then by line number
-
-Present the consolidated review:
+Present:
 
 ---
 
 ### PR #[number]: [title]
-**Author**: [author] | **Files changed**: [count] | **+[additions] -[deletions]**
-**URL**: [url]
+**Author**: [author] | **Kind**: [classification] | **Files**: [count] | **+[add] -[del]** | [url]
 
 #### Summary
-[1-2 sentence summary of what the PR does and your overall assessment]
+[1-2 sentences: what the PR does and your overall assessment.]
 
 #### Critical Issues
-[If none, write "None found."]
-
-For each issue:
-- `[Agent]` **[file]:[line]** ([rule number]) -- [description]
-  > [suggestion or fix, with code snippet if helpful]
+- `[Agent]` **[file]:[line]** ([rule]) [verified/unverified for bugs]: [description]
+  > [suggestion, minimal snippet or test case]
 
 #### Suggestions
-[If none, write "None found."]
-
-For each:
-- `[Agent]` **[file]:[line]** ([rule number]) -- [description]
+- `[Agent]` **[file]:[line]** ([rule]): [description]
   > [suggestion]
 
 #### Nits
-[If none, omit this section entirely]
-
-For each:
-- `[Agent]` **[file]:[line]** ([rule number]) -- [description]
+[At most ~10 in total. Omit the section if there are none.]
 
 #### Verdict: [APPROVE | REQUEST CHANGES | COMMENT]
+[1-2 sentences. REQUEST CHANGES if any Critical issue exists.]
 
-[1-2 sentences explaining the verdict. Use REQUEST CHANGES if any Critical issues exist.]
-
-**Stats**: [X] critical, [Y] suggestions, [Z] nits across [N] files
-**Agents**: Test=[findings], AST=[findings], Docs=[findings], Style=[findings]
+**Stats**: [X] critical ([V] verified), [Y] suggestions, [Z] nits
 
 ---
 
-## Step 6: Post Comments as Pending Review
+## Step 4: Post Comments as a Pending Review
 
-After presenting the review and getting user confirmation, create a **pending** (draft) review with all inline comments. The user will publish it manually from GitHub.
+After presenting the review, ask the user which findings to post. By default, post **Critical and Suggestion findings only**. Nits are included only if the user asks for them.
+
+If the user wants to share the whole review, for example in a gist, write the consolidated review to `/tmp/pr_${PR}_full_review.md` and give them the path. Do not create gists or post issue comments yourself.
 
 ### Comment style rules
 
-Write comments as a human reviewer would — short, conversational, direct.
+Write comments as a human reviewer would: short, conversational, direct.
 
-- **NO rule references** (no "Rule 3.1", "Rule 5.4", no "[Rule X.Y]" prefixes, no guideline numbers).
-- **NO bold headers** or structured formatting. Just plain text.
-- **Keep it short** — 1-3 sentences max. If you need a code snippet, keep it minimal.
+- **No rule references**: no "Rule 3.1", no "[Rule X.Y]" prefixes, no guideline numbers.
+- **No bold headers** or structured formatting. Plain text only.
+- **Keep it short**: 1-3 sentences. For a missing test or a counterexample, include the snippet, which is the most useful part.
 - Sound like an experienced LLVM contributor leaving a quick review comment, not a bot.
 
 Good examples:
 ```json
-{"body": "This is out of alphabetical order — should be near the other `Mis*` entries."}
-```
-```json
-{"body": "nit: double parens here look odd, single parens would be more idiomatic:\n```cpp\nif (std::find(begin, end, 2) != end) {\n```"}
-```
-```json
 {"body": "Could you push this filtering into the matcher? Something like `unless(hasType(booleanType()))` would avoid the work in `check()`."}
+```
+```json
+{"body": "`check()` is only called when the matcher matched, so this can be `assert(Call);`."}
+```
+```json
+{"body": "This gives a false positive for members of anonymous unions, the fix turns `&(S::u)` into a pointer-to-member:\n```cpp\nstruct S { union { bool u; }; void f() { bool *p = &(S::u); } };\n```\nPlease add it as a test."}
 ```
 
 Bad example (do NOT do this):
@@ -371,7 +252,7 @@ Bad example (do NOT do this):
 
 ### Writing and posting the JSON
 
-Use the Write tool to create `/tmp/pr_PR_NUMBER_review.json` with this structure (do NOT include `commit_id` or `event` — the post script handles those):
+Use the Write tool to create `/tmp/pr_<PR>_review.json`. Do not include `commit_id` or `event`; the post script handles those.
 
 ```json
 {
@@ -387,24 +268,24 @@ Use the Write tool to create `/tmp/pr_PR_NUMBER_review.json` with this structure
 }
 ```
 
-Then post using the helper script:
+`line` must be a line of the new file that appears in the diff, otherwise GitHub rejects the review. Then post:
 
 ```bash
-python3 /path/to/llvm-ai-skills/post_review.py llvm/llvm-project PR_NUMBER /tmp/pr_PR_NUMBER_review.json
+python3 <SKILL_DIR>/scripts/post_review.py llvm/llvm-project "$PR" "/tmp/pr_${PR}_review.json"
 ```
 
-The script automatically fetches the latest commit SHA, validates the JSON, forces `event` to `PENDING`, and posts. The review is never auto-published.
+The script fetches the latest commit SHA, validates the JSON, forces `event` to `PENDING` and posts. The review is never auto-published.
 
-**IMPORTANT RESTRICTIONS:**
-- NEVER set `event` to `"APPROVE"`, `"REQUEST_CHANGES"`, or `"COMMENT"` in the JSON — the script always forces `PENDING`.
+**Important restrictions:**
+- NEVER set `event` to `"APPROVE"`, `"REQUEST_CHANGES"` or `"COMMENT"` in the JSON. The script always forces `PENDING`.
 - NEVER run `gh pr review --approve/--request-changes/--comment` or any command that submits a final review verdict.
-- NEVER run `gh api repos/.../reviews/REVIEW_ID/events` — this endpoint publishes a pending review.
-- The user will go to GitHub to edit comments, add/remove findings, and publish when ready.
+- NEVER run `gh api repos/.../reviews/REVIEW_ID/events`. That endpoint publishes a pending review.
+- The user will go to GitHub to edit comments, add or remove findings, and publish when ready. This keeps a human in the loop, as the LLVM AI Tool Policy requires.
 
 ## Important Notes
 
-- Be specific. Reference exact code from the diff in your findings.
+- Be specific. Quote exact code from the diff.
 - Be honest. If the PR looks good, say so. Don't manufacture issues.
-- Be practical. Prioritize issues that actually matter over theoretical concerns.
-- When uncertain if something is an issue, note it as a question rather than a finding.
-- Do NOT be pedantic about rules where the existing file already violates them (Rule 0 -- Golden Rule).
+- Prefer one concrete counterexample or missing test case over three style remarks.
+- When uncertain whether something is an issue, phrase it as a question.
+- Do not be pedantic about rules that the surrounding file already violates (Golden Rule, Section 0).

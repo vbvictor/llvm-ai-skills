@@ -11,12 +11,12 @@ Every clang-tidy check follows this layout:
 | Check source | `clang-tools-extra/clang-tidy/<module>/<CheckName>Check.cpp` |
 | Check header | `clang-tools-extra/clang-tidy/<module>/<CheckName>Check.h` |
 | Tests | `clang-tools-extra/test/clang-tidy/checkers/<module>/<check-name>.cpp` |
-| Docs | `clang-tools-extra/docs/clang-tidy/checks/<module>/<check-name>.rst` |
-| Release notes | `clang-tools-extra/docs/ReleaseNotes.rst` |
+| Docs | `clang-tools-extra/docs/clang-tidy/checks/<module>/<check-name>.md` (MyST Markdown; a few pages not yet migrated are still `.rst`) |
+| Release notes | `clang-tools-extra/docs/ReleaseNotes.md` |
 
 Module names: `bugprone`, `readability`, `performance`, `misc`, `cppcoreguidelines`, `cert`, `modernize`, etc.
 
-A typical bugfix touches **3 files**: check `.cpp`, test `.cpp`, `ReleaseNotes.rst`.
+A typical bugfix touches **3 files**: check `.cpp`, test `.cpp`, `ReleaseNotes.md`.
 
 ---
 
@@ -150,25 +150,34 @@ void shouldWarn() {
 ```
 
 ### Key conventions
-- Append new test cases to existing test files (don't create new files unless different language standard needed)
-- First occurrence of each diagnostic must spell out full text
-- Both positive (should warn) and negative (should not warn) test cases
-- Use `-or-later` suffix for language standards
-- Include `CHECK-FIXES` when fix-its exist
+These are the points reviewers ask about most often:
+- Append new test cases to existing test files. Don't create new files (`<check>-gh12345.cpp`) unless a different language standard or config is needed.
+- The first occurrence of each diagnostic must spell out the full text. Omit the `[check-name]` suffix when only one check runs.
+- Use exact locations: `:[[@LINE-1]]:13:`, not a `{{[0-9]+}}` column.
+- Add both positive (should warn) and negative (should not warn) cases. Negative cases need **no** CHECK lines: no `CHECK-MESSAGES-NOT`, no `CHECK-FIXES-NOT`, no `CHECK-FIXES` for unchanged code.
+- Include `CHECK-FIXES` when fix-its exist. CHECK-FIXES matches full lines, so don't use `{{^}}`/`{{$}}` anchors.
+- Use the `-or-later` suffix for language standards and cover every mode the check supports, including C if `isLanguageVersionSupported` allows it. `-or-earlier` also exists.
+- Use the universal std mocks: `%check_clang_tidy` already adds `-isystem .../Inputs/Headers/std`, so write `#include <vector>` instead of an inline `namespace std { ... }`. Add missing declarations to the mock header.
+- Don't add explanatory comments (`// should not warn`, `// Case 1`, banners) unless the case is truly non-obvious.
+- Use meaningful names (`Base`/`Derived`), not `a1` or `foo`, and end the file with a newline.
 
 ---
 
 ## Release Notes Format
 
-Entry in `clang-tools-extra/docs/ReleaseNotes.rst` under "Changes in existing checks":
+Entry in `clang-tools-extra/docs/ReleaseNotes.md` (MyST Markdown) under "Changes in existing checks". Keep alphabetical order by check name, which CI verifies:
 
-```rst
-- Improved :doc:`<check-name>
+```markdown
+- Improved {doc}`<check-name>
   <clang-tidy/checks/<module>/<check-name>>` check by fixing a false
   positive when <description of what triggered the FP>.
 ```
 
-Always starts with "Improved", uses `:doc:` cross-reference, describes what was fixed.
+- If the check already has an entry in this release, extend that entry with a nested list instead of adding a second bullet. See the `misc-const-correctness` entry for the format.
+- Write one sentence that describes the user-visible behavior, not implementation details.
+- Refer to options as `` {option}`Name` ``, without the trailing word "option". Use single backticks for code.
+- For a crash, write "Fixed a crash in {doc}`...` when ...". No entry is needed when the fixed behavior was added in the same release cycle.
+- There is no 80-column limit for docs or release notes. Follow the wrapping of neighbouring entries, and don't reflow existing text.
 
 ---
 

@@ -54,9 +54,9 @@ find . -type f \( -name "*.cpp" -o -name "*.h" \) \
 - Fix-it construction — does it emit C++ grammar unconditionally?
 - Any `TODO` / `FIXME` comments in the source
 
-**Read the RST documentation:**
+**Read the documentation** (MyST Markdown; some pages not yet migrated are still `.rst`):
 ```bash
-find . -name "<check-name>.rst" 2>/dev/null | head -1
+find clang-tools-extra/docs/clang-tidy/checks -name "<check-name>.md" -o -name "<check-name>.rst" | head -1
 ```
 
 **Read the existing test files** (these reveal what the authors thought to
