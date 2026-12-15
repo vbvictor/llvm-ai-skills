@@ -71,7 +71,7 @@ Also check the issue's comments for linked PRs or "I'll take this" messages.
 
 ### 2c. Check if Existing Options Already Handle It
 
-Read the check's implementation (`.cpp` and `.h`) and documentation (`.rst`):
+Read the check's implementation (`.cpp` and `.h`) and documentation (`.md`, or `.rst` for pages not yet migrated):
 - Look at `storeOptions()` and `Options.get()`/`Options.getLocalOrGlobal()` calls
 - Check if an existing option resolves the reported false positive
 - Check if the behavior is intentional per the coding guideline the check enforces

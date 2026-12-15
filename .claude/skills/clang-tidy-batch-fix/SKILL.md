@@ -115,7 +115,7 @@ Read existing tests to understand the check's expected behavior.
 Before concluding this is a bug, check whether the check already has **configuration options** that address the reporter's scenario:
 
 1. Look at `storeOptions()` and `Options.get()`/`Options.getLocalOrGlobal()` calls in the check implementation
-2. Read the check's `.rst` documentation for documented options
+2. Read the check's documentation (`docs/clang-tidy/checks/<module>/<check-name>.md`, or `.rst` if not yet migrated) for documented options
 3. Check if enabling/disabling an existing option resolves the reported false positive
 
 **If an existing option already handles the case**, this is likely **by design**, not a bug. Report this to the user and suggest picking a different issue. Examples:
@@ -166,7 +166,7 @@ Append test cases to the existing test file. Include:
 // CHECK-MESSAGES: :[[@LINE-1]]:N: warning: <full diagnostic>
 ```
 
-If a new language standard is needed, create a new test file with the appropriate `-std=c++NN-or-later` flag.
+If a new language standard is needed, create a new test file with the appropriate `-std=c++NN-or-later` flag. Follow the test conventions in `<SHARED_DIR>/references/bugfix-patterns.md` ("Key conventions"): exact `[[@LINE-1]]:col` locations, no `[check-name]` suffix, no CHECK lines or comments for negative cases, and `#include <...>` std mocks instead of inline `namespace std`.
 
 ### Step 3.6: Verify Tests Fail on Unpatched Build
 
@@ -180,7 +180,7 @@ cmake --build build --target clang-tidy -j$(nproc)
 python build/bin/llvm-lit -v clang-tools-extra/test/clang-tidy/checkers/<module>/<test-file>.cpp
 ```
 
-**The test MUST fail here.** If it passes, your test cases don't actually reproduce the reported false positive. Go back to Step 5 and fix the tests.
+**The test MUST fail here.** If it passes, your test cases don't actually reproduce the reported false positive. Go back to Step 3.5 and fix the tests.
 
 Only proceed once you've confirmed the test failure matches the reported issue (e.g., unexpected warning on the regression test case).
 
@@ -211,10 +211,10 @@ Common patterns:
 
 ### Update release notes
 
-Add an entry in `clang-tools-extra/docs/ReleaseNotes.rst` under "Changes in existing checks", in alphabetical order:
+Add an entry in `clang-tools-extra/docs/ReleaseNotes.md` under "Changes in existing checks", in alphabetical order. If the check already has an entry in this release, extend it with a nested list instead. See "Release Notes Format" in `<SHARED_DIR>/references/bugfix-patterns.md`.
 
-```rst
-- Improved :doc:`<check-name>
+```markdown
+- Improved {doc}`<check-name>
   <clang-tidy/checks/<module>/<check-name>>` check by fixing a false
   positive when <description>.
 ```

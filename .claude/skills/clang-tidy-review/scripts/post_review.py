@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Post a pending review to a GitHub PR.
 
-Usage: post_review.py <repo> <pr_number> <review_json_file>
+Usage: python3 <skill dir>/scripts/post_review.py <repo> <pr_number> <review_json_file>
 
 Example:
     post_review.py llvm/llvm-project 182543 /tmp/pr_182543_review.json
