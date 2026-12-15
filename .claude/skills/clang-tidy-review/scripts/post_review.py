@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post a pending review to a GitHub PR.
+r"""Post a pending review to a GitHub PR.
 
 Usage: python3 <skill dir>/scripts/post_review.py <repo> <pr_number> <review_json_file>
 
@@ -8,23 +8,21 @@ Example:
 
 The JSON file should contain:
 {
-  "body": "Review summary text",
+  "commit_id": "<reviewed head SHA>",
+  "body": "AI-generated review\n\nReview summary text",
   "comments": [
     {
       "path": "path/to/file.cpp",
       "line": 42,
       "side": "RIGHT",
-      "body": "Comment text here."
+      "body": "AI-generated review\n\nComment text here."
     }
   ]
 }
 
-The script automatically:
-  - Fetches the latest commit SHA from the PR
-  - Forces event to PENDING (never publishes)
-  - Validates the JSON structure before posting
-
-The review is created as PENDING — publish manually from GitHub.
+Pass the reviewed SHA to detect updates to the PR. Older inputs without
+commit_id use the current head. The helper always omits the event field
+so GitHub creates a pending review for manual publication.
 """
 
 import json
@@ -32,18 +30,16 @@ import subprocess
 import sys
 
 
-def run_gh(*args):
+def run_gh(*args, payload=None):
     result = subprocess.run(
-        ["gh", *args], capture_output=True, text=True, check=True
+        ["gh", *args], input=payload, stdout=subprocess.PIPE, text=True, check=True
     )
     return result.stdout.strip()
 
 
 def get_latest_commit_sha(repo, pr_number):
-    output = run_gh(
-        "api", f"repos/{repo}/pulls/{pr_number}/commits", "--jq", ".[-1].sha"
-    )
-    if not output:
+    output = run_gh("api", f"repos/{repo}/pulls/{pr_number}", "--jq", ".head.sha")
+    if not output or output == "null":
         raise RuntimeError("Could not fetch commit SHA")
     return output
 
@@ -67,7 +63,7 @@ def main():
 
     repo, pr_number, review_file = sys.argv[1], sys.argv[2], sys.argv[3]
 
-    with open(review_file) as f:
+    with open(review_file, encoding="utf-8") as f:
         review = json.load(f)
 
     validate_review(review)
@@ -76,38 +72,32 @@ def main():
     commit_sha = get_latest_commit_sha(repo, pr_number)
     print(f"Commit: {commit_sha}")
 
+    if "commit_id" in review and review["commit_id"] != commit_sha:
+        sys.exit("The PR head changed. Review the new diff before posting.")
     review["commit_id"] = commit_sha
-    review["event"] = "PENDING"
-
-    # Remove any accidentally set publish events
-    for bad_event in ("APPROVE", "REQUEST_CHANGES", "COMMENT"):
-        if review.get("event") == bad_event:
-            review["event"] = "PENDING"
+    # PENDING is a response state. GitHub creates a draft when event is absent.
+    review.pop("event", None)
 
     comment_count = len(review.get("comments", []))
 
-    import tempfile
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".json", delete=False
-    ) as tmp:
-        json.dump(review, tmp)
-        tmp_path = tmp.name
-
-    try:
-        print(f"Posting pending review with {comment_count} comments...")
-        output = run_gh(
-            "api", f"repos/{repo}/pulls/{pr_number}/reviews",
-            "--input", tmp_path
-        )
-        print(output)
-    finally:
-        import os
-        os.unlink(tmp_path)
+    print(f"Posting pending review with {comment_count} comments...")
+    state = run_gh(
+        "api",
+        f"repos/{repo}/pulls/{pr_number}/reviews",
+        "--method",
+        "POST",
+        "--input",
+        "-",
+        "--jq",
+        ".state",
+        payload=json.dumps(review),
+    )
+    if state != "PENDING":
+        sys.exit(f"Unexpected review state {state!r}. Check GitHub before retrying.")
 
     print()
     print(f"Pending review created with {comment_count} inline comments.")
-    print(f"Go to the PR page to review and publish:")
-    print(f"  https://github.com/{repo}/pull/{pr_number}")
+    print(f"Review the draft at https://github.com/{repo}/pull/{pr_number}")
 
 
 if __name__ == "__main__":
