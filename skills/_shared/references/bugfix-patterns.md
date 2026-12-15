@@ -4,7 +4,7 @@ Extracted from analysis of 50+ real bugfix commits in the LLVM repository.
 
 ## File Organization
 
-Every clang-tidy check follows this layout:
+Start with these common paths. Check existing aliases and language-specific test files.
 
 | Component | Path |
 |-----------|------|
@@ -72,7 +72,7 @@ const auto Matched = expr(arraySubscriptExpr(hasBase(Expr)),
                           unless(isInstantiationDependent()));
 ```
 
-This is the LLVM-preferred approach when the check doesn't need to inspect template instantiations.
+Check both dependent expressions and instantiated nodes. A filter on dependency alone can still match instantiated code, and a broad exclusion can hide valid diagnostics.
 
 ### Strategy 2: Add early-return / guard condition in `check()`
 
@@ -152,11 +152,11 @@ void shouldWarn() {
 ### Key conventions
 These are the points reviewers ask about most often:
 - Append new test cases to existing test files. Don't create new files (`<check>-gh12345.cpp`) unless a different language standard or config is needed.
-- The first occurrence of each diagnostic must spell out the full text. Omit the `[check-name]` suffix when only one check runs.
-- Use exact locations: `:[[@LINE-1]]:13:`, not a `{{[0-9]+}}` column.
-- Add both positive (should warn) and negative (should not warn) cases. Negative cases need **no** CHECK lines: no `CHECK-MESSAGES-NOT`, no `CHECK-FIXES-NOT`, no `CHECK-FIXES` for unchanged code.
-- Include `CHECK-FIXES` when fix-its exist. CHECK-FIXES matches full lines, so don't use `{{^}}`/`{{$}}` anchors.
-- Use the `-or-later` suffix for language standards and cover every mode the check supports, including C if `isLanguageVersionSupported` allows it. `-or-earlier` also exists.
+- Match the stable text of each diagnostic at least once. **[Nit]** Follow nearby tests for the optional `[check-name]` suffix when only one check runs.
+- Prefer exact diagnostic locations such as `:[[@LINE-1]]:13:`.
+- Add both positive and negative cases. With `CHECK-MESSAGES`, the harness rejects unmatched warnings and errors. A negative case usually needs no extra message directive. A run with only `CHECK-FIXES` does not verify diagnostics.
+- Use `CHECK-FIXES` to check both intended replacements and code that must stay unchanged. Use `CHECK-FIXES-NOT` to exclude an unwanted insertion or verify a deletion. The harness matches full lines by default.
+- Cover the affected language modes. Use `-or-later` or `-or-earlier` for ranges, or a fixed standard when the behavior is version-specific.
 - Use the universal std mocks: `%check_clang_tidy` already adds `-isystem .../Inputs/Headers/std`, so write `#include <vector>` instead of an inline `namespace std { ... }`. Add missing declarations to the mock header.
 - Don't add explanatory comments (`// should not warn`, `// Case 1`, banners) unless the case is truly non-obvious.
 - Use meaningful names (`Base`/`Derived`), not `a1` or `foo`, and end the file with a newline.

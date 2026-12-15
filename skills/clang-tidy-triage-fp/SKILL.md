@@ -1,7 +1,6 @@
 ---
-name: triage-clang-tidy-fp
-description: Search for open clang-tidy false-positive issues on GitHub, deep-analyze each candidate, and present 10 fixable issues with root cause and fix strategy.
-allowed-tools: Bash, Read, Write, Grep, Glob, Agent
+name: clang-tidy-triage-fp
+description: Triage open clang-tidy false-positive issues on GitHub. Rank actionable candidates by feasibility and write a Markdown report with root causes and proposed fixes.
 ---
 
 # Triage Clang-Tidy False Positive Issues
@@ -12,7 +11,9 @@ You are an expert LLVM/clang-tidy contributor. Your job is to search for open fa
 
 ## Step 0: Read Reference Material
 
-`<SHARED_DIR>` is the `_shared` directory next to this skill's directory (`<this skill's directory>/../_shared`).
+Resolve `<SKILL_DIR>` to the physical directory containing this `SKILL.md`, following symlinks (e.g. `cd -P` and `pwd -P` in a subshell). Use its sibling `<SKILL_DIR>/../_shared` as `<SHARED_DIR>`. Substitute absolute paths in the commands below.
+
+Use the LLVM checkout specified by the user or the root reported by `git rev-parse --show-toplevel`. Verify it contains `clang-tools-extra/clang-tidy` and run LLVM commands from that root. If the checkout is unclear, ask for the path.
 
 Read `<SHARED_DIR>/references/bugfix-patterns.md` to load the taxonomy of root causes, fix strategies, and file organization. You need this to assess feasibility.
 
@@ -35,20 +36,21 @@ gh issue list -R llvm/llvm-project --label "clang-tidy" --state open \
 Also list the triage-agent's reports. This finds issues the searches above miss, because the bot tags issues that have no `false-positive` label upstream:
 
 ```bash
-python3 <SHARED_DIR>/scripts/triage_reports.py list
+python3 "<SHARED_DIR>/scripts/triage_reports.py" list
 ```
 
 From all three sources, build a deduplicated list of candidates whose titles suggest false positives, incorrect warnings, or spurious diagnostics. Favor issues with a `Reproduced` report, since they already have a working reproducer.
 
 ## Step 2: Deep-Analyze Each Candidate
 
-For each candidate (aim for 15-25 to ensure you end up with 10 good ones), run this analysis **in parallel using Agent subagents** where possible. Give each subagent the absolute path of `<SHARED_DIR>`, because it cannot resolve that on its own:
+Analyze each candidate using steps 2a–2e. Start with 15–25 candidates to find up to 10 good issues.
+Work sequentially by default. If the client supports delegation and the session permits it, independent analyses may run in parallel. Share the absolute paths to the LLVM checkout and `<SHARED_DIR>` with each reviewer.
 
 ### 2a. Read the Full Issue
 
 ```bash
 gh issue view <NUMBER> -R llvm/llvm-project --json title,body,comments,assignees,labels
-python3 <SHARED_DIR>/scripts/triage_reports.py show <NUMBER>
+python3 "<SHARED_DIR>/scripts/triage_reports.py" show <NUMBER>
 ```
 
 Extract:
@@ -165,20 +167,13 @@ The file should contain everything from Step 3 in proper markdown format:
 ...
 ```
 
-After writing, copy the report to the current working directory so the user has it handy:
-
-```bash
-cp /tmp/clang-tidy-fp-triage-YYYY-MM-DD.md ./
-```
-
-Print both paths.
+Give the user the absolute report path. Keep the report outside the LLVM checkout so batch fixes can start with a clean tree.
 
 ## Important Rules
 
-- **No repo modifications**. Reports go to `/tmp/` first, then get copied to cwd. Do not run git commands that change state.
+- **No repo modifications**. Keep the report in `/tmp/`. Do not run git commands that change state.
 - **Be thorough**. Read the actual check code for each candidate, don't guess from the title alone.
 - **Be honest about difficulty**. If something looks hard, say so. Don't inflate the list with dubious candidates.
-- **Parallelize**. Use Agent subagents to analyze multiple issues concurrently. This skill is research-heavy.
 - **Check options first**. The #1 mistake is treating "by design" behavior as a bug.
 - **Verify triage-agent reports**. They are machine-generated hints that can be wrong or stale. Confirm them against the check code and your own build.
 - **Never write to `clang-tidy-infra/triage-agent`**. No comments, no closing, no `/redo`. If a report looks wrong or stale, tell the user.

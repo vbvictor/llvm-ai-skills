@@ -1,15 +1,6 @@
 ---
 name: clang-tidy-fp-finder
-description: >
-  Adversarial correctness testing for clang-tidy checks. Use this skill whenever
-  the user gives a clang-tidy check name (e.g. "modernize-use-ranges",
-  "readability-simplify-bool-expr") and wants to find false positives, bad
-  fix-its, wrong-standard firings, or other correctness gaps. The skill
-  orchestrates: intel gathering → attack planning → parallel reproducer
-  generation → live clang-tidy execution → confirmed-bug reporting. Trigger on
-  any phrase like "find FPs in X", "attack X", "test X check", "look for bugs
-  in clang-tidy X", or when the user just pastes a check name and asks to
-  investigate it.
+description: Test a named clang-tidy check for new false positives, broken fix-its and incorrect language or standard handling. Run local reproducers and report confirmed bugs.
 ---
 
 # clang-tidy False-Positive Finder
@@ -21,24 +12,20 @@ correctness gaps. Produces confirmed, executable reproducers — not speculation
 
 ## Assumptions
 
-- `<SHARED_DIR>` is the `_shared` directory next to this skill's directory (`<this skill's directory>/../_shared`).
-- You are running inside an **LLVM git repo**. The repo root will be
-  auto-detected (see Phase 1).
-- The build directory is `<llvm-root>/build/`. The binary to use is
-  **always** `<llvm-root>/build/bin/clang-tidy` — never any other install.
-- `repro/` lives at `<llvm-root>/repro/` (create it if absent).
+- Resolve `<SKILL_DIR>` to the physical directory containing this `SKILL.md`, following symlinks (e.g. `cd -P` and `pwd -P` in a subshell). Use its sibling `<SKILL_DIR>/../_shared` as `<SHARED_DIR>`. Substitute absolute paths in the commands below.
+- Use the LLVM checkout identified in Phase 1.
+- The build directory is `<llvm_root>/build/`. The binary to use is
+  **always** `<llvm_root>/build/bin/clang-tidy` — never any other install.
+- `repro/` lives at `<llvm_root>/repro/` (create it if absent).
 - A bug is **confirmed** only when the bash script actually executes and
   produces output that demonstrates the problem (FP warning, corrupt fix-it,
   wrong-standard firing, etc.). Pure reasoning is not enough.
 
 ---
 
-## Phase 1 — Orchestrator: Intel Gathering
+## Phase 1 — Gather evidence
 
-**Locate the LLVM root:**
-```bash
-git rev-parse --show-toplevel
-```
+Use the LLVM checkout specified by the user or the root reported by `git rev-parse --show-toplevel`. Verify it contains `clang-tools-extra/clang-tidy` and run LLVM commands from that root. If the checkout is unclear, ask for the path.
 
 **Locate check sources** (adapt glob as needed):
 ```bash
@@ -80,7 +67,7 @@ These are gold: past bug fixes reveal the exact shape of fragile logic.
 **Read the known reports** for this check. `<SHARED_DIR>/references/triage-agent-reports.md`
 explains how to use them and how far to trust them:
 ```bash
-python3 <SHARED_DIR>/scripts/triage_reports.py list \
+python3 "<SHARED_DIR>/scripts/triage_reports.py" list \
   --check <check-name> --tag any --include-closed
 ```
 Run `show <NUMBER>` on the rows that look relevant. Issues still open upstream
@@ -153,13 +140,12 @@ of a known bug is still worth trying.
 
 ---
 
-## Phase 3 — Subagents: Reproduce & Verify
+## Phase 3 — Reproduce and verify
 
-For **each** `AttackPlan`, spawn a subagent (Use your tool call) that
-does the following. All subagents are independent; they share only the
-`CheckProfile`.
-
-You **MUST** use the subagents.
+Run steps 3a–3c for every `AttackPlan` using the same `CheckProfile`.
+Use a separate temporary directory for each plan and run its script from that directory.
+Work sequentially by default. If parallel work is supported and authorized, independent plans can run concurrently.
+Keep the original input and the results for each confirmed bug for Phase 4.
 
 ### 3a. Write the reproducer
 
@@ -268,7 +254,7 @@ in the source that likely causes this, with file:line if known.>
 
 ## Phase 5 — Summary to User
 
-After all subagents complete, print a brief summary table in the conversation:
+After testing all plans, summarize the results in the conversation.
 
 ```
 Check: <check-name>
@@ -291,7 +277,7 @@ Then list the path to each `writeup.md` so the user can review immediately.
 ## Operational Notes
 
 - **Never use any `clang-tidy` binary except `<llvm_root>/build/bin/clang-tidy`.**
-  The user has multiple LLVM installs; using the wrong one produces garbage results.
+  A different build may implement different check behavior.
 - If `./build/bin/clang-tidy` does not exist, stop and tell the user —
   do not fall back to `which clang-tidy`.
 - If a reproducer does not compile at all (independent of clang-tidy), it is

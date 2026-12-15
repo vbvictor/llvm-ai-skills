@@ -1,7 +1,6 @@
 ---
-name: batch-fix-clang-tidy-fp
-description: Read issues from a triage markdown file and fix them all one by one, creating a branch per fix. Produces a final report of all branches and results.
-allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent
+name: clang-tidy-batch-fix
+description: Fix multiple clang-tidy false positives from a triage report. Process issues sequentially on separate local Git branches and summarize the results.
 ---
 
 # Batch Fix Clang-Tidy False Positives
@@ -10,14 +9,13 @@ You are an expert LLVM/clang-tidy contributor. Your job is to read a triage repo
 
 **CRITICAL: NEVER push, merge, or create PRs. NEVER run `git push`, `git merge`, `gh pr create`. You ONLY create local branches via the helper scripts.**
 
-**CRITICAL: NEVER RUN AGENTS IN PARALLEL. Process issues STRICTLY ONE BY ONE, sequentially. Do not spawn multiple sub-agents to work on different issues at the same time. Finish one issue completely (including returning to `main` via `branch_finish.py`) before starting the next.**
+**Process one issue at a time.** Finish the current issue and return to `main` via `branch_finish.py` before starting the next.
 
 ## Configuration
 
-- **LLVM repo**: The user will provide or it defaults to `/home/victor/repos/addon-llvm/llvm-project`
-- **Scripts directory**: Relative to this skill at `scripts/`
-- **Shared files**: `<SHARED_DIR>` is the `_shared` directory next to this skill's directory (`<this skill's directory>/../_shared`)
-- **Tracker file**: `/tmp/clang-tidy-batch-fix-tracker.json` (auto-managed by scripts)
+- Resolve `<SKILL_DIR>` to the physical directory containing this `SKILL.md`, following symlinks (e.g. `cd -P` and `pwd -P` in a subshell). Use its sibling `<SKILL_DIR>/../_shared` as `<SHARED_DIR>`. Substitute absolute paths in the commands below.
+- Use the LLVM checkout specified by the user or the root reported by `git rev-parse --show-toplevel`. Verify it contains `clang-tools-extra/clang-tidy` and run LLVM commands from that root. If the checkout is unclear, ask for the path. Use that absolute root as `<LLVM_REPO>`.
+- Keep a separate tracker for this batch as described in Step 2.
 
 ## Step 0: Read Reference Material
 
@@ -27,7 +25,7 @@ Read `<SHARED_DIR>/references/triage-agent-reports.md` to learn how to use the t
 
 ## Step 1: Read the Triage File
 
-The user will provide a path to a triage markdown file (produced by `/triage-clang-tidy-fp`). If not provided, look for the most recent one:
+The user will provide a path to a triage markdown file (produced by `clang-tidy-triage-fp`). If not provided, look for the most recent one:
 
 ```bash
 ls -t /tmp/clang-tidy-fp-triage-*.md 2>/dev/null | head -1
@@ -48,14 +46,14 @@ Print the list of issues you will attempt and ask the user to confirm before pro
 
 ## Step 2: Clean Start
 
-Delete any previous tracker file and ensure you are on `main` with a clean tree:
+Check the working tree before changing branches.
 
 ```bash
-rm -f /tmp/clang-tidy-batch-fix-tracker.json
-cd <LLVM_REPO> && git checkout main && git status --porcelain
+git -C "<LLVM_REPO>" status --porcelain
 ```
 
-If the tree is dirty, **STOP and ask the user** to clean it up.
+If the tree is dirty, **stop and ask the user** to clean it up. Let `branch_start.py` switch to `main`.
+Create a temporary directory with `mktemp -d`. Use `tracker.json` inside it as `<TRACKER>` in every finish and report command. The first finish creates the file.
 
 ## Step 3: Fix Each Issue
 
@@ -64,7 +62,7 @@ For each issue from the triage file, execute this loop:
 ### 3.1 Start the Branch
 
 ```bash
-python3 <SKILLS_DIR>/scripts/branch_start.py <ISSUE_NUMBER> --repo-dir <LLVM_REPO>
+python3 "<SKILL_DIR>/scripts/branch_start.py" <ISSUE_NUMBER> --repo-dir "<LLVM_REPO>"
 ```
 
 This creates branch `fix-<ISSUE_NUMBER>` and switches to it.
@@ -75,7 +73,7 @@ Read the full issue **including all comments**:
 
 ```bash
 gh issue view <NUMBER> -R llvm/llvm-project --json title,body,comments
-python3 <SHARED_DIR>/scripts/triage_reports.py show <NUMBER>
+python3 "<SHARED_DIR>/scripts/triage_reports.py" show <NUMBER>
 ```
 
 Extract:
@@ -115,7 +113,7 @@ Read existing tests to understand the check's expected behavior.
 Before concluding this is a bug, check whether the check already has **configuration options** that address the reporter's scenario:
 
 1. Look at `storeOptions()` and `Options.get()`/`Options.getLocalOrGlobal()` calls in the check implementation
-2. Read the check's documentation (`docs/clang-tidy/checks/<module>/<check-name>.md`, or `.rst` if not yet migrated) for documented options
+2. Read the check's documentation (`clang-tools-extra/docs/clang-tidy/checks/<module>/<check-name>.md`, or `.rst` if not yet migrated) for documented options
 3. Check if enabling/disabling an existing option resolves the reported false positive
 
 **If an existing option already handles the case**, this is likely **by design**, not a bug. Report this to the user and suggest picking a different issue. Examples:
@@ -166,7 +164,7 @@ Append test cases to the existing test file. Include:
 // CHECK-MESSAGES: :[[@LINE-1]]:N: warning: <full diagnostic>
 ```
 
-If a new language standard is needed, create a new test file with the appropriate `-std=c++NN-or-later` flag. Follow the test conventions in `<SHARED_DIR>/references/bugfix-patterns.md` ("Key conventions"): exact `[[@LINE-1]]:col` locations, no `[check-name]` suffix, no CHECK lines or comments for negative cases, and `#include <...>` std mocks instead of inline `namespace std`.
+Follow “Key conventions” in `<SHARED_DIR>/references/bugfix-patterns.md`. Use a separate test file if the case needs different language modes or configuration. Check that the test detects the unwanted diagnostic and any unintended edits.
 
 ### Step 3.6: Verify Tests Fail on Unpatched Build
 
@@ -177,7 +175,7 @@ Run the tests against the **current unpatched** clang-tidy to confirm they repro
 cmake --build build --target clang-tidy -j$(nproc)
 
 # Run the test -- it MUST FAIL (proving the false positive exists)
-python build/bin/llvm-lit -v clang-tools-extra/test/clang-tidy/checkers/<module>/<test-file>.cpp
+python3 build/bin/llvm-lit -v clang-tools-extra/test/clang-tidy/checkers/<module>/<test-file>.cpp
 ```
 
 **The test MUST fail here.** If it passes, your test cases don't actually reproduce the reported false positive. Go back to Step 3.5 and fix the tests.
@@ -188,12 +186,12 @@ Only proceed once you've confirmed the test failure matches the reported issue (
 
 Based on the analysis, classify the root cause (from `<SHARED_DIR>/references/bugfix-patterns.md`). If a triage-agent report suggested a possible problem, check it against the AST dump and the check's code. If it does not match what you see, drop it:
 
-1. **Template/dependent context** -> Strategy 1 (add `unless(...)`) or Strategy 2 (`TK_IgnoreUnlessSpelledInSource`)
-2. **Macro expansion** -> Strategy 5 (rewrite with raw lexer)
-3. **Missing AST node handling** -> Strategy 4 (handle new node types)
-4. **Incomplete type/forward decl** -> Strategy 3 (add guard)
-5. **Bad FixIt** -> Strategy 6 (use `tooling::fixit::*`)
-6. **Crash on input** -> Strategy 7 (fix input handling)
+1. **Template/dependent context** → Strategy 1 (matcher exclusion). Consider `TK_IgnoreUnlessSpelledInSource` if the check should only analyze spelled code.
+2. **Macro expansion** → Strategy 4 (revisit matching and source ranges).
+3. **Missing AST node handling** → Strategy 3 (handle additional node types).
+4. **Incomplete type/forward declaration** → Strategy 2 (add a guard).
+5. **Bad fix-it** → Strategy 5 (use `tooling::fixit::*`).
+6. **Crash on input** → Strategy 6 (fix input handling).
 
 ### Step 3.8: Implement the Fix
 
@@ -244,32 +242,34 @@ If build/test fails, diagnose and fix. Common issues:
 
 ### Step 3.10. Finish the Branch
 
+Check the working tree before finishing. The helper stages all changes on success and discards partial changes on skip or failure. If unrelated edits appeared, stop and ask the user before running it.
+
 On **success**:
 ```bash
-python3 <SKILLS_DIR>/scripts/branch_finish.py <ISSUE_NUMBER> \
+python3 "<SKILL_DIR>/scripts/branch_finish.py" <ISSUE_NUMBER> \
   --status success \
   --title "<issue title>" \
   --summary "<what was fixed and how>" \
   --files-changed "<comma-separated file list>" \
-  --repo-dir <LLVM_REPO>
+  --repo-dir "<LLVM_REPO>" --tracker "<TRACKER>"
 ```
 
 On **skip** (by-design, already claimed, existing option covers it):
 ```bash
-python3 <SKILLS_DIR>/scripts/branch_finish.py <ISSUE_NUMBER> \
+python3 "<SKILL_DIR>/scripts/branch_finish.py" <ISSUE_NUMBER> \
   --status skipped \
   --title "<issue title>" \
   --summary "<reason for skipping>" \
-  --repo-dir <LLVM_REPO>
+  --repo-dir "<LLVM_REPO>" --tracker "<TRACKER>"
 ```
 
 On **failure** (couldn't fix, tests don't pass, too complex):
 ```bash
-python3 <SKILLS_DIR>/scripts/branch_finish.py <ISSUE_NUMBER> \
+python3 "<SKILL_DIR>/scripts/branch_finish.py" <ISSUE_NUMBER> \
   --status failed \
   --title "<issue title>" \
   --summary "<what went wrong>" \
-  --repo-dir <LLVM_REPO>
+  --repo-dir "<LLVM_REPO>" --tracker "<TRACKER>"
 ```
 
 The script commits (on success), switches back to `main`, and logs to the tracker.
@@ -280,23 +280,18 @@ Repeat from 3.1 for the next issue. You are now back on `main` with a clean tree
 
 ## Step 4: Generate Final Report
 
-After all issues are processed, generate the report to `/tmp/` then copy to the user's working directory:
+Generate the report outside the LLVM checkout and give the user its path and contents.
 
 ```bash
-python3 <SKILLS_DIR>/scripts/report.py \
+python3 "<SKILL_DIR>/scripts/report.py" --tracker "<TRACKER>" \
   --output /tmp/clang-tidy-batch-fix-report-$(date +%Y-%m-%d).md
-
-# Copy to user's working directory
-cp /tmp/clang-tidy-batch-fix-report-$(date +%Y-%m-%d).md ./
 ```
-
-Print the full report contents to the user and both file paths.
 
 ---
 
 ## Important Rules
 
-- **Never run agents in parallel.** Process issues strictly one by one, sequentially. Do not spawn sub-agents to work on multiple issues concurrently.
+- **Process issues sequentially**. Finish one issue before starting the next.
 - **One branch per issue**. Branch name is always `fix-<issue_number>`.
 - **Always return to main**. Never start a new fix while on a fix branch.
 - **Use the scripts**. Always use `branch_start.py` and `branch_finish.py` -- never run raw git branch/checkout/commit commands yourself.

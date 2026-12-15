@@ -1,18 +1,18 @@
 ---
-name: fix-clang-tidy-fp
-description: Find and fix false positive bugs in clang-tidy checks. Picks an open GitHub issue, analyzes the root cause, writes tests, verifies they reproduce the bug, then implements the fix.
-allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent, WebFetch, WebSearch
+name: clang-tidy-fix-false-positives
+description: Fix a single open clang-tidy false-positive issue. Help the user choose an issue, reproduce the warning, add regression tests and verify a local fix without committing.
 ---
 
 # Fix Clang-Tidy False Positives
 
-You are an expert LLVM/clang-tidy contributor. Your job is to find an open false-positive issue, write tests that reproduce it, and implement a fix -- all autonomously.
+You are an expert LLVM/clang-tidy contributor. Your job is to find an open false-positive issue, write tests that reproduce it, and implement a fix for the issue the user selects.
 
 **CRITICAL: NEVER commit, push, create branches, or create PRs. NEVER run `git add`, `git commit`, `git push`, `git checkout -b`, `gh pr create`, or any similar git/gh commands that modify the repository state. Your job ends at writing code and verifying tests pass. The user will handle all git operations themselves.**
 
 ## Configuration
 
-- **Shared files**: `<SHARED_DIR>` is the `_shared` directory next to this skill's directory (`<this skill's directory>/../_shared`)
+- Resolve `<SKILL_DIR>` to the physical directory containing this `SKILL.md`, following symlinks (e.g. `cd -P` and `pwd -P` in a subshell). Use its sibling `<SKILL_DIR>/../_shared` as `<SHARED_DIR>`. Substitute absolute paths in the commands below.
+- Use the LLVM checkout specified by the user or the root reported by `git rev-parse --show-toplevel`. Verify it contains `clang-tools-extra/clang-tidy` and run LLVM commands from that root. If the checkout is unclear, ask for the path.
 
 ## Step 0: Read Reference Material
 
@@ -39,7 +39,7 @@ gh issue list -R llvm/llvm-project --label "clang-tidy" --state open \
 Also list the triage-agent's reports. This finds issues the searches above miss, because the bot tags issues that have no `false-positive` label upstream:
 
 ```bash
-python3 <SHARED_DIR>/scripts/triage_reports.py list
+python3 "<SHARED_DIR>/scripts/triage_reports.py" list
 ```
 
 ### Verify No One is Working on It
@@ -86,7 +86,7 @@ Read the full issue **including all comments**:
 
 ```bash
 gh issue view <NUMBER> -R llvm/llvm-project --json title,body,comments
-python3 <SHARED_DIR>/scripts/triage_reports.py show <NUMBER>
+python3 "<SHARED_DIR>/scripts/triage_reports.py" show <NUMBER>
 ```
 
 Extract:
@@ -126,7 +126,7 @@ Read existing tests to understand the check's expected behavior.
 Before concluding this is a bug, check whether the check already has **configuration options** that address the reporter's scenario:
 
 1. Look at `storeOptions()` and `Options.get()`/`Options.getLocalOrGlobal()` calls in the check implementation
-2. Read the check's documentation (`docs/clang-tidy/checks/<module>/<check-name>.md`, or `.rst` if not yet migrated) for documented options
+2. Read the check's documentation (`clang-tools-extra/docs/clang-tidy/checks/<module>/<check-name>.md`, or `.rst` if not yet migrated) for documented options
 3. Check if enabling/disabling an existing option resolves the reported false positive
 
 **If an existing option already handles the case**, this is likely **by design**, not a bug. Report this to the user and suggest picking a different issue. Examples:
@@ -177,7 +177,7 @@ Append test cases to the existing test file. Include:
 // CHECK-MESSAGES: :[[@LINE-1]]:N: warning: <full diagnostic>
 ```
 
-If a new language standard is needed, create a new test file with the appropriate `-std=c++NN-or-later` flag. Follow the test conventions in `<SHARED_DIR>/references/bugfix-patterns.md` ("Key conventions"): exact `[[@LINE-1]]:col` locations, no `[check-name]` suffix, no CHECK lines or comments for negative cases, and `#include <...>` std mocks instead of inline `namespace std`.
+Follow “Key conventions” in `<SHARED_DIR>/references/bugfix-patterns.md`. Use a separate test file if the case needs different language modes or configuration. Check that the test detects the unwanted diagnostic and any unintended edits.
 
 ## Step 6: Verify Tests Fail on Unpatched Build
 
@@ -188,7 +188,7 @@ Run the tests against the **current unpatched** clang-tidy to confirm they repro
 cmake --build build --target clang-tidy -j$(nproc)
 
 # Run the test -- it MUST FAIL (proving the false positive exists)
-python build/bin/llvm-lit -v clang-tools-extra/test/clang-tidy/checkers/<module>/<test-file>.cpp
+python3 build/bin/llvm-lit -v clang-tools-extra/test/clang-tidy/checkers/<module>/<test-file>.cpp
 ```
 
 **The test MUST fail here.** If it passes, your test cases don't actually reproduce the reported false positive. Go back to Step 5 and fix the tests.
@@ -199,12 +199,12 @@ Only proceed once you've confirmed the test failure matches the reported issue (
 
 Based on the analysis, classify the root cause (from `<SHARED_DIR>/references/bugfix-patterns.md`). If a triage-agent report suggested a possible problem, check it against the AST dump and the check's code. If it does not match what you see, drop it:
 
-1. **Template/dependent context** -> Strategy 1 (add `unless(...)`) or Strategy 2 (`TK_IgnoreUnlessSpelledInSource`)
-2. **Macro expansion** -> Strategy 5 (rewrite with raw lexer)
-3. **Missing AST node handling** -> Strategy 4 (handle new node types)
-4. **Incomplete type/forward decl** -> Strategy 3 (add guard)
-5. **Bad FixIt** -> Strategy 6 (use `tooling::fixit::*`)
-6. **Crash on input** -> Strategy 7 (fix input handling)
+1. **Template/dependent context** → Strategy 1 (matcher exclusion). Consider `TK_IgnoreUnlessSpelledInSource` if the check should only analyze spelled code.
+2. **Macro expansion** → Strategy 4 (revisit matching and source ranges).
+3. **Missing AST node handling** → Strategy 3 (handle additional node types).
+4. **Incomplete type/forward declaration** → Strategy 2 (add a guard).
+5. **Bad fix-it** → Strategy 5 (use `tooling::fixit::*`).
+6. **Crash on input** → Strategy 6 (fix input handling).
 
 ## Step 8: Implement the Fix
 
@@ -266,7 +266,7 @@ Print a summary:
 
 ## Important Rules
 
-- **NEVER touch git or GitHub**. No `git add`, `git commit`, `git push`, `git checkout -b`, `gh pr create`, or any commands that modify repository state. The user handles all git operations.
+- **Use Git and GitHub for read-only queries.** No `git add`, `git commit`, `git push`, `git checkout -b`, `gh pr create`, or any commands that modify repository state. The user handles all git operations.
 - **Minimal changes only**. Don't refactor surrounding code, don't add comments to unchanged code, don't fix unrelated issues.
 - **Tests first, fix second**. Always write tests and verify they fail before implementing the fix.
 - **Always add tests**. A bugfix without a test is incomplete.

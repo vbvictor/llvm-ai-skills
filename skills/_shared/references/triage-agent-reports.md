@@ -6,19 +6,19 @@ Use these reports to pick issues faster and to start with a reproducer and a roo
 
 ## Looking Up Reports
 
-`<SHARED_DIR>` is the `_shared` directory next to the skill you are running.
+Use the absolute path of the `_shared` directory containing this reference as `<SHARED_DIR>`. Follow symlinks to the original directory first.
 
 ```bash
 # Full report for specific LLVM issues, including the exact source and flags
 # behind the Godbolt link. About 1s per issue.
-python3 <SHARED_DIR>/scripts/triage_reports.py show <NUMBER> [<NUMBER> ...]
+python3 "<SHARED_DIR>/scripts/triage_reports.py" show <NUMBER> [<NUMBER> ...]
 
 # One row per report tagged false-positive whose LLVM issue is still open.
 # About 25s, so run it once rather than per issue.
-python3 <SHARED_DIR>/scripts/triage_reports.py list
+python3 "<SHARED_DIR>/scripts/triage_reports.py" list
 
 # Everything known about one check: any tag, open or closed upstream.
-python3 <SHARED_DIR>/scripts/triage_reports.py list --check <check-name> --tag any --include-closed
+python3 "<SHARED_DIR>/scripts/triage_reports.py" list --check <check-name> --tag any --include-closed
 ```
 
 Use this script instead of reading the tracking issues with `gh` directly:
