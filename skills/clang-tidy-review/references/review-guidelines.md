@@ -590,6 +590,13 @@ Use `#if 0` for intentionally disabled blocks when they need to remain.
 LLVM's [documentation convention](https://llvm.org/docs/CodingStandards.html#fit-into-80-columns) applies to prose, including release notes.
 Keep tables, examples and directives valid and avoid reflowing unrelated text.
 
+### 6.29 Check what readers will infer from the whole passage
+Read the changed text with the preceding and following paragraphs at the reviewed SHA. What general rule will readers infer, and where will they expect it to apply?
+Compare that reading with the implementation. Check whether the examples illustrate the rule and answer the user's question in the PR or linked issue.
+Even accurate examples can make an ordinary case look exceptional if the text singles it out and treats the others as an afterthought. Check for real exceptions or differences in precedence before grouping cases together.
+If the structure misleads, name the specific false impression and suggest replacement wording that states the shared rule once, reusing it if already present, then gives representative examples. Preserve any differences that affect the result.
+Normally report this as a Suggestion. A preference for a different order or phrasing that leaves the meaning intact is a Nit.
+
 ---
 
 ## 7. Release Notes

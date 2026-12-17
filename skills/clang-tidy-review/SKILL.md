@@ -127,7 +127,7 @@ Read Sections 1, 6, 7, 9.2, 9.10, 10 and 12.
 
 1. Check new checks for registration, builds, tests, a MyST Markdown doc page, a list.md entry and a "New checks" release note (12). Follow the existing format for edits to .rst pages.
 2. Check release notes for user-visible changes, accounting for the exceptions in 7.1. Look for wrong sections, duplicate entries, broken links and inaccurate descriptions. For new checks compare the summary with the doc and header (7.7).
-3. Verify examples against actual fixes. Compare documented options and defaults with the implementation and storeOptions. Treat wording, wrapping conventions, heading order and minor markup preferences as nits. Documentation has no 80-column limit (6.28).
+3. Check what the passage teaches in context, including on docs-only PRs (6.29). Verify examples against actual fixes. Compare documented options and defaults with the implementation and storeOptions. Treat wording and layout preferences that leave the meaning intact as nits. Documentation has no 80-column limit (6.28).
 4. Check the module, check name, referenced standards and any new dependencies (9.2, 9.10, 12.5).
 5. Compare the PR title and description with the diff and related issues. Apply the LLVM AI Tool Policy only on concrete evidence (10.3). Never infer authorship from writing style or test formatting.
 6. Missing documentation or release notes normally warrant a Suggestion. Explain any blocking impact separately, such as a failing docs test or a misleading instruction that can break user code.
